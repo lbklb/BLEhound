@@ -1,0 +1,74 @@
+name: nrf52840dk-build
+
+# Builds the sniffer for the stock nRF52840 DK: single board, no FEM, no tri-radio
+# SPI/SYNC wiring, no MCUboot/DFU (the partition table in boards/common/ is an
+# nRF54LM20A RRAM layout). Output: zephyr.hex, flashable with nRF Connect Programmer
+# or `west flash`.
+#
+# This is an add-on to firmware-build.yml and does not touch it: that workflow keeps
+# building the two nRF54LM20A board revisions.
+
+on:
+  push:
+    branches: [build/nrf52840dk]
+    paths:
+      - "firmware/**"
+      - ".github/workflows/nrf52840dk-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.0
+    defaults:
+      run:
+        # The toolchain container exports its env (west, cmake, SDK on PATH) only in a
+        # LOGIN bash session; GitHub's default sh leaves them unset -> "west: not found".
+        shell: bash -leo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: BLEhound
+
+      # Self-contained west workspace: root = BLEhound/firmware, manifest repo = blehound.
+      - name: west init + update
+        working-directory: BLEhound/firmware
+        run: |
+          west init -l blehound
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      # --no-sysbuild is required: NCS runs sysbuild by default, and projects/blehound/sysbuild.cmake
+      # unconditionally collects MCUboot + signed firmware-loader + signed app + dfu_application.zip.
+      # None of those exist for the DK (the partition table in boards/common/ is an nRF54LM20A RRAM
+      # layout), so the collect step fails. A plain application image is what a DK wants anyway.
+      # EXTRA_CONF_FILE is resolved relative to the application source directory.
+      - name: Build (nRF52840 DK)
+        working-directory: BLEhound/firmware
+        run: |
+          west build --no-sysbuild -b nrf52840dk/nrf52840 blehound/projects/blehound -d build_52840 -- \
+            -DEXTRA_CONF_FILE=prj_nrf52840dk.conf
+
+      - name: Show memory report
+        if: always()
+        working-directory: BLEhound/firmware
+        run: |
+          sed -n '1,40p' build_52840/zephyr/ram_report.txt 2>/dev/null || true
+          tail -20 build_52840/zephyr/zephyr.map 2>/dev/null || true
+
+      - name: Collect artifacts
+        working-directory: BLEhound/firmware
+        run: |
+          mkdir -p out
+          cp -v build_52840/zephyr/zephyr.hex out/
+          cp -v build_52840/zephyr/zephyr.bin out/
+          cp -v build_52840/zephyr/zephyr.elf out/
+          cp -v build_52840/zephyr/zephyr.map out/ || true
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: blehound-nrf52840dk
+          path: BLEhound/firmware/out/*
+          if-no-files-found: error
