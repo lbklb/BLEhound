@@ -38,17 +38,12 @@ jobs:
     steps:
       - id: m
         run: |
+          # $GITHUB_OUTPUT takes one `key=value` per line, so the JSON stays on a single line.
+          both='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"},{"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]'
           case "${{ inputs.board || 'both' }}" in
-            nrf52840dk)
-              sel='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"}]'
-              ;;
-            nrf52833dk)
-              sel='[{"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]'
-              ;;
-            *)
-              sel='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"},
-                    {"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]'
-              ;;
+            nrf52840dk) sel='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"}]' ;;
+            nrf52833dk) sel='[{"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]' ;;
+            *) sel="$both" ;;
           esac
           echo "matrix={\"include\":${sel}}" >> "$GITHUB_OUTPUT"
           echo "building: ${sel}"
