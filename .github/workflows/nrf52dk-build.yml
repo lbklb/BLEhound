@@ -7,29 +7,59 @@ name: nrf52dk-build
 #
 # This is an add-on to firmware-build.yml and does not touch it: that workflow keeps building the
 # two nRF54LM20A board revisions.
+#
+# The board list lives in the `setup` job's matrix, not in the build steps: adding a DK means
+# adding one entry there and nothing else.
 
 on:
   push:
-    branches: [build/nrf52840dk]
+    branches: [build/nrf52dk]
     paths:
       - "firmware/**"
       - ".github/workflows/nrf52dk-build.yml"
   workflow_dispatch:
+    inputs:
+      board:
+        description: "Which board to build"
+        type: choice
+        options:
+          - both
+          - nrf52840dk
+          - nrf52833dk
+        default: both
 
 jobs:
+  # Resolves the requested board into a matrix. A push event has no inputs, so it falls through
+  # to `both`; workflow_dispatch picks a single board or both.
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          case "${{ inputs.board || 'both' }}" in
+            nrf52840dk)
+              sel='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"}]'
+              ;;
+            nrf52833dk)
+              sel='[{"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]'
+              ;;
+            *)
+              sel='[{"board":"nrf52840dk/nrf52840","artifact":"blehound-nrf52840dk","build_dir":"build_nrf52840dk"},
+                    {"board":"nrf52833dk/nrf52833","artifact":"blehound-nrf52833dk","build_dir":"build_nrf52833dk"}]'
+              ;;
+          esac
+          echo "matrix={\"include\":${sel}}" >> "$GITHUB_OUTPUT"
+          echo "building: ${sel}"
+
   build:
+    needs: setup
     runs-on: ubuntu-latest
     container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.0
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - board: nrf52840dk/nrf52840
-            artifact: blehound-nrf52840dk
-            build_dir: build_nrf52840dk
-          - board: nrf52833dk/nrf52833
-            artifact: blehound-nrf52833dk
-            build_dir: build_nrf52833dk
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     defaults:
       run:
         # The toolchain container exports its env (west, cmake, SDK on PATH) only in a LOGIN
