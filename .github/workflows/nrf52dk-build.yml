@@ -1,0 +1,83 @@
+name: nrf52dk-build
+
+# Builds the sniffer for the stock nRF52 development kits: nRF52840 DK and nRF52833 DK.
+# Single board each, no FEM, no tri-radio SPI/SYNC wiring, no MCUboot/DFU (the partition table
+# in boards/common/ is an nRF54LM20A RRAM layout). Output: zephyr.hex per board, flashable with
+# nRF Connect Programmer or `west flash`.
+#
+# This is an add-on to firmware-build.yml and does not touch it: that workflow keeps building the
+# two nRF54LM20A board revisions.
+
+on:
+  push:
+    branches: [build/nrf52840dk]
+    paths:
+      - "firmware/**"
+      - ".github/workflows/nrf52dk-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.0
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - board: nrf52840dk/nrf52840
+            artifact: blehound-nrf52840dk
+            build_dir: build_nrf52840dk
+          - board: nrf52833dk/nrf52833
+            artifact: blehound-nrf52833dk
+            build_dir: build_nrf52833dk
+    defaults:
+      run:
+        # The toolchain container exports its env (west, cmake, SDK on PATH) only in a LOGIN
+        # bash session; GitHub's default sh leaves them unset -> "west: not found".
+        shell: bash -leo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: BLEhound
+
+      # Self-contained west workspace: root = BLEhound/firmware, manifest repo = blehound.
+      - name: west init + update
+        working-directory: BLEhound/firmware
+        run: |
+          west init -l blehound
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      # --no-sysbuild is required: NCS runs sysbuild by default, and projects/blehound/sysbuild.cmake
+      # unconditionally collects MCUboot + signed firmware-loader + signed app + dfu_application.zip.
+      # None of those exist on a DK (the partition table in boards/common/ is an nRF54LM20A RRAM
+      # layout), so the collect step fails. A plain application image is what a DK wants anyway.
+      # EXTRA_CONF_FILE is resolved relative to the application source directory.
+      - name: Build (${{ matrix.board }})
+        working-directory: BLEhound/firmware
+        run: |
+          west build --no-sysbuild -b ${{ matrix.board }} blehound/projects/blehound \
+            -d ${{ matrix.build_dir }} -- -DEXTRA_CONF_FILE=prj_nrf52dk.conf
+
+      - name: Show memory report
+        if: always()
+        working-directory: BLEhound/firmware
+        run: |
+          sed -n '1,20p' ${{ matrix.build_dir }}/zephyr/ram_report.txt 2>/dev/null || true
+
+      - name: Collect artifacts
+        working-directory: BLEhound/firmware
+        run: |
+          mkdir -p out_${{ matrix.build_dir }}
+          cp -v ${{ matrix.build_dir }}/zephyr/zephyr.hex out_${{ matrix.build_dir }}/
+          cp -v ${{ matrix.build_dir }}/zephyr/zephyr.bin out_${{ matrix.build_dir }}/
+          cp -v ${{ matrix.build_dir }}/zephyr/zephyr.elf out_${{ matrix.build_dir }}/
+          cp -v ${{ matrix.build_dir }}/zephyr/zephyr.map out_${{ matrix.build_dir }}/ || true
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: BLEhound/firmware/out_${{ matrix.build_dir }}/*
+          if-no-files-found: error
