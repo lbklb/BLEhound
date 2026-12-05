@@ -1,0 +1,62 @@
+name: coded-adv-test
+
+# Signal source for the sniffer's Coded-PHY scanning: builds NCS's own
+# samples/bluetooth/peripheral_hr_coded for the nRF7002 DK (nRF5340 app core). The sample ships
+# its own net-core (ipc_radio) sysbuild glue, which is the maintained path for dual-core BT.
+#
+# Builds in its OWN NCS workspace rather than BLEhound's (firmware/blehound/west.yml): that
+# manifest uses a narrow module allowlist without open-amp, which nRF5340 boards require.
+
+on:
+  push:
+    branches: ["test/**"]
+    paths:
+      - ".github/workflows/coded-adv-test.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ghcr.io/nrfconnect/sdk-nrf-toolchain:v3.4.0
+    defaults:
+      run:
+        # The toolchain container exports its env (west, cmake, SDK on PATH) only in a LOGIN
+        # bash session; GitHub's default sh leaves them unset -> "west: not found".
+        shell: bash -leo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          path: BLEhound
+          fetch-depth: 0
+
+      - name: west init + update (standalone NCS v3.4.0 workspace)
+        run: |
+          west init -m https://github.com/nrfconnect/sdk-nrf --mr v3.4.0 ws
+          cd ws
+          west update --narrow -o=--depth=1
+          west zephyr-export
+
+      # The sample's own sysbuild glue produces the ipc_radio controller image for the net core.
+      - name: Build (peripheral_hr_coded / nRF7002 DK)
+        run: |
+          cd ws
+          west build -b nrf7002dk/nrf5340/cpuapp nrf/samples/bluetooth/peripheral_hr_coded -d build
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          app=$(find ws/build -maxdepth 4 -path "*/zephyr/zephyr.hex" -not -path "*ipc_radio*" | head -1)
+          net=$(find ws/build -maxdepth 4 -path "*ipc_radio/zephyr/zephyr.hex" | head -1)
+          echo "app image: $app"
+          echo "net image: $net"
+          cp -v "$app" out/app_core.hex
+          cp -v "$net" out/net_core_ipc_radio.hex
+          ls -l out
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: coded-adv-7002dk
+          path: out/*
+          if-no-files-found: error
