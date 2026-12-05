@@ -89,6 +89,11 @@ LOG_MODULE_DECLARE(sniffer, LOG_LEVEL_INF);
 
 /* ---- Scanning-state three-channel round-robin ---- */
 #define SCAN_DWELL_US       400000u
+/* LE Coded slice, used by SCAN_PHY_BOTH (conn_follower_set_scan_phy).
+ * The primary advertising channels carry LE 1M or LE Coded PDUs — LE 2M is not allowed there (Core Spec,
+ * LE_Set_Extended_Advertising_Parameters: Primary_Advertising_PHY is LE 1M or LE Coded only) — so a scanner
+ * that only ever listens on 1M never sees long-range advertising. The rest of the dwell stays on 1M. */
+#define SCAN_CODED_SLICE_US 80000u
 /* Only bother switching to scan if the gap is ≥ this value; otherwise stay put and wait for the next event (to avoid frequent switching) */
 #define SCAN_SLICE_MIN_US   4000u
 
@@ -298,6 +303,7 @@ enum sched_action {
 	SCHED_SERVE,        /* Go serve some connection's event */
 	SCHED_SERVE_AUX,    /* Go chase an extended-advertising aux packet */
 	SCHED_SCAN_ROTATE,  /* Rotate advertising channels during pure scanning */
+	SCHED_SCAN_CODED,   /* Enter the LE Coded slice of the current dwell (see SCAN_CODED_SLICE_US) */
 };
 
 enum radio_mode {
@@ -309,6 +315,8 @@ enum radio_mode {
 static struct {
 	uint8_t scan_channel;
 	bool scan_hopping;
+	uint8_t scan_phy;          /* enum scan_phy_mode: which PHY to listen on while scanning */
+	bool scan_coded_phase;     /* SCAN_PHY_BOTH only: currently inside that dwell's Coded slice */
 	bool target_active;
 	uint8_t target_mac[6];
 
@@ -364,12 +372,20 @@ static bool parse_sync_info_raw(const uint8_t *si, uint8_t phy, struct sync_para
 
 /* The 37/38/39 rotation and the "does returning to scan during a gap change channel" decision are in scan_policy.h (host-unit-testable). */
 
+/* The PHY to listen on when entering (or returning to) scanning. SCAN_PHY_BOTH starts each dwell on 1M and
+ * switches to Coded partway through; the other two modes stay on their PHY for the whole dwell. */
+static phy_t scan_phy_now(void)
+{
+	return (f.scan_phy == SCAN_PHY_CODED) ? PHY_CODED_S8 : PHY_1M;
+}
+
 /* Switch the radio to an advertising channel and start scanning (restart RX only when needed) */
 static void enter_scan_radio(void)
 {
 	radio_rx_stop();
-	/* Primary advertising channels (37/38/39) use only 1M (2M is not allowed on primary channels); reset PHY when returning to scanning state */
-	radio_set_phy(PHY_1M);
+	/* Primary advertising channels (37/38/39) carry LE 1M or LE Coded PDUs; LE 2M is not allowed there. */
+	radio_set_phy(scan_phy_now());
+	f.scan_coded_phase = false;
 	radio_set_channel(f.scan_channel);
 	radio_set_access_addr(BLE_ADV_ACCESS_ADDR);
 	radio_set_crcinit(BLE_ADV_CRC_INIT);
@@ -494,9 +510,44 @@ void conn_follower_set_scan_channel(uint8_t ch)
 	}
 }
 
+/* Leave the Coded slice, if we are in one, and go back to the scanning PHY on the current channel. Called when
+ * the slice ends normally and also when a host command makes the slice unreachable (hopping off / PHY change). */
+static void leave_coded_slice(void)
+{
+	if (!f.scan_coded_phase) {
+		return;
+	}
+	f.scan_coded_phase = false;
+	if (f.mode == MODE_SCANNING) {
+		radio_rx_stop();
+		radio_set_phy(scan_phy_now());
+		radio_rx_start();
+	}
+}
+
 void conn_follower_set_scan_hopping(bool enable)
 {
 	f.scan_hopping = enable;
+	if (!enable) {
+		leave_coded_slice();
+	}
+}
+
+void conn_follower_set_scan_phy(enum scan_phy_mode mode)
+{
+	if (mode > SCAN_PHY_BOTH) {
+		return;
+	}
+	f.scan_phy = (uint8_t)mode;
+	f.scan_coded_phase = false;
+
+	/* Apply immediately when idle on an advertising channel; while following a connection the next
+	 * enter_scan_radio() picks it up, and gap scans stay on 1M regardless. */
+	if (f.mode == MODE_SCANNING) {
+		radio_rx_stop();
+		radio_set_phy(scan_phy_now());
+		radio_rx_start();
+	}
 }
 
 /* Claim gate on a hit (see conn_follower.h). Default NULL = always follow (single-board behavior). */
@@ -2689,13 +2740,23 @@ static void arm_next(void)
 	}
 
 	if (idx < 0) {
-		/* No active connections: pure scanning. Ensure the radio is scanning, and schedule one channel rotation. */
+		/* No active connections: pure scanning. Ensure the radio is scanning, and schedule the next scan phase.
+		 * One dwell per channel: 1M first, then (when enabled) a shorter LE Coded slice on the same channel,
+		 * then rotate. The per-channel cycle stays SCAN_DWELL_US long, but 1M only gets the remainder of it —
+		 * enabling the slice costs 1M listening time, it does not add any. */
 		if (f.mode != MODE_SCANNING) {
 			enter_scan_radio();
 		}
 		if (f.scan_hopping) {
-			f.next_action = SCHED_SCAN_ROTATE;
-			radio_sched_at(now + SCAN_DWELL_US, sched_dispatch);
+			if (f.scan_phy == SCAN_PHY_BOTH && !f.scan_coded_phase) {
+				f.next_action = SCHED_SCAN_CODED;
+				radio_sched_at(now + (SCAN_DWELL_US - SCAN_CODED_SLICE_US), sched_dispatch);
+			} else {
+				f.next_action = SCHED_SCAN_ROTATE;
+				radio_sched_at(now + (f.scan_coded_phase ? SCAN_CODED_SLICE_US
+									 : SCAN_DWELL_US),
+					       sched_dispatch);
+			}
 		} else {
 			f.next_action = SCHED_NONE;
 		}
@@ -2739,15 +2800,27 @@ static void sched_dispatch(void)
 	case SCHED_SERVE_AUX:
 		serve_aux_open();
 		break;
+	case SCHED_SCAN_CODED:
+		/* Coded slice of the current dwell (SCAN_PHY_BOTH): same channel, LE Coded (S=8) instead of 1M. */
+		if (f.scan_phy == SCAN_PHY_BOTH && f.scan_hopping && f.mode == MODE_SCANNING) {
+			radio_rx_stop();
+			radio_set_phy(PHY_CODED_S8);
+			radio_rx_start();
+			f.scan_coded_phase = true;
+		}
+		arm_next();
+		break;
 	case SCHED_SCAN_ROTATE:
 		if (f.scan_hopping) {
 			f.scan_channel = scan_next_adv_channel(f.scan_channel);
-			if (f.mode == MODE_SCANNING) {
-				radio_rx_stop();
-				radio_set_channel(f.scan_channel);
-				radio_rx_start();
-			}
 		}
+		if (f.mode == MODE_SCANNING) {
+			radio_rx_stop();
+			radio_set_channel(f.scan_channel);
+			radio_set_phy(scan_phy_now());
+			radio_rx_start();
+		}
+		f.scan_coded_phase = false;
 		arm_next();
 		break;
 	default:

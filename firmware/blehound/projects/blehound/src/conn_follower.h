@@ -137,6 +137,29 @@ void conn_follower_set_target(const uint8_t *mac);
 void conn_follower_set_scan_hopping(bool enable);
 
 /**
+ * Scan PHY selection (conn_follower_set_scan_phy).
+ *
+ * Primary advertising channels carry LE 1M or LE Coded PDUs — LE 2M is not allowed there — so a scanner that
+ * only listens on 1M never sees long-range advertising.
+ */
+enum scan_phy_mode {
+	SCAN_PHY_1M = 0,    /**< LE 1M only (default). 1M advertisements are the common case. */
+	SCAN_PHY_CODED = 1, /**< LE Coded (S=8) only. 1M packets are not demodulated at all, so they cannot appear. */
+	SCAN_PHY_BOTH = 2,  /**< 1M for most of each dwell, Coded for the last SCAN_CODED_SLICE_US of it. */
+};
+
+/**
+ * Select the PHY used while scanning (round-robin or fixed channel; see conn_follower_set_scan_hopping).
+ *
+ * SCAN_PHY_BOTH keeps the per-channel cycle at SCAN_DWELL_US but gives 1M only the remainder of it, so enabling
+ * the Coded slice costs 1M listening time rather than adding any.
+ *
+ * Gap scanning during connection following always uses SCAN_PHY_1M: CONNECT_IND is a legacy PDU and can only
+ * arrive on 1M.
+ */
+void conn_follower_set_scan_phy(enum scan_phy_mode mode);
+
+/**
  * Claim gate on a hit (for tri-device coordination). After a CONNECT_IND is captured and its AA parsed,
  * and **before** building a slot to follow it, if a gate function is registered it is asked first
  * "is this one mine to follow?"; returning false means no slot is built (left to another device / deduplication).

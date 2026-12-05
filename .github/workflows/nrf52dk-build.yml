@@ -13,7 +13,7 @@ name: nrf52dk-build
 
 on:
   push:
-    branches: [build/nrf52dk]
+    branches: ["build/**", "feat/**"]
     paths:
       - "firmware/**"
       - ".github/workflows/nrf52dk-build.yml"

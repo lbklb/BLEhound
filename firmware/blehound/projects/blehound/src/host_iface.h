@@ -95,6 +95,10 @@
                                        *   the firmware uses ah() to recognise the target's new RPAs and makes them the current
                                        *   target MAC automatically, so a privacy device is not lost when it changes address.
                                        *   HOST_CMD_SET_TARGET with all zeros clears the IRK as well. */
+#define HOST_CMD_SET_SCAN_PHY 0x8C   /**< arg: 1 byte, PHY to listen on while scanning:
+                                      *   0 = LE 1M only (default), 1 = LE Coded (S=8) only, 2 = 1M with a Coded
+                                      *   slice in each round-robin dwell. Primary advertising channels carry LE 1M
+                                      *   or LE Coded PDUs (LE 2M is not allowed there). */
 
 /* ---- STATUS flags bits ---- */
 #define HOST_STATUS_SINGLE_TARGET (1U << 0)

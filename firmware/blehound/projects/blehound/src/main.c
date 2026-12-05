@@ -405,6 +405,12 @@ static void on_host_command(uint8_t cmd, const uint8_t *args, uint8_t args_len)
 		}
 		break;
 
+	case HOST_CMD_SET_SCAN_PHY:
+		if (args_len >= 1) {
+			conn_follower_set_scan_phy((enum scan_phy_mode)args[0]);
+		}
+		break;
+
 	case HOST_CMD_QUERY_STATUS:
 		/* The status frame shares the TX buffer with capture frames and can only be sent from the capture thread; only set the flag here. */
 		atomic_set(&status_requested, 1);

@@ -55,6 +55,11 @@ HOST_CMD_SET_TARGET = 0x84
 HOST_CMD_SET_HOPPING = 0x85
 HOST_CMD_SET_SINGLE_TARGET = 0x87   # 1 byte: 1=single-target mode (default), 0=multi-target evaluation mode
 HOST_CMD_FOLLOW = 0x86
+HOST_CMD_SET_SCAN_PHY = 0x8C     # 1 byte: 0 = LE 1M only, 1 = LE Coded S8 only, 2 = 1M + Coded slice per dwell
+SCAN_PHY_1M, SCAN_PHY_CODED, SCAN_PHY_BOTH = 0, 1, 2
+SCAN_PHY_VALUES = {"LE 1M": SCAN_PHY_1M,
+                   "LE Coded S8": SCAN_PHY_CODED,
+                   "1M + Coded (time-sliced)": SCAN_PHY_BOTH}
 FRAME_HEADER_LEN = 17
 FLAG_CRC_OK = 1 << 0
 HOST_FLAG_TRI = 1 << 3       # tri-board mode: 5 extra bytes after the fixed header (board_id + sync_epoch)
@@ -470,6 +475,15 @@ def extcap_config(interface=None):
           "{tooltip=Single-target by default: after following one connection it stops scanning and accepts no new connections until it ends; when a target MAC is set "
           "advertising too forwards only packets related to that MAC. Check it to restore multi-target evaluation behavior (scan while idle, follow up to 6 at once).}")
 
+    print("arg {number=7}{call=--scan-phy}{display=Scan PHY}"
+          "{type=selector}{default=LE 1M}"
+          "{tooltip=Primary advertising channels carry LE 1M or LE Coded PDUs; LE 2M is not allowed there. "
+          "LE 1M is the common case. LE Coded S8 receives long-range advertising only - 1M packets are not demodulated "
+          "and will not appear at all. 1M + Coded time-slices each 400 ms dwell (80 ms Coded), so 1M still works but "
+          "gets 20% less listening time.}")
+    for name in SCAN_PHY_VALUES:
+        print(f"value {{arg=7}}{{value={name}}}{{display={name}}}")
+
 
 # ---------------------------------------------------------------- capture
 
@@ -546,7 +560,7 @@ FLUSH_INTERVAL_S = 0.1
 
 
 def open_and_configure(interface, channel, include_crc_errors, scan_hopping, target,
-                       multi_target=False):
+                       multi_target=False, scan_phy=SCAN_PHY_1M):
     """Open the sniffer serial port and push the capture configuration. Used to reconnect after glitches/re-enumeration."""
     ser = serial.Serial(interface, timeout=0.2)
     # the firmware uses DTR to tell that "the host has opened the serial port" (host_iface_connected), and
@@ -556,6 +570,7 @@ def open_and_configure(interface, channel, include_crc_errors, scan_hopping, tar
 
     # push the capture configuration (commands are COBS-framed too)
     send_cmd(ser, bytes([HOST_CMD_SET_HOPPING, 1 if scan_hopping else 0]))
+    send_cmd(ser, bytes([HOST_CMD_SET_SCAN_PHY, scan_phy]))
     if not scan_hopping:
         send_cmd(ser, bytes([HOST_CMD_SET_CHANNEL, channel]))
 
@@ -572,7 +587,7 @@ def open_and_configure(interface, channel, include_crc_errors, scan_hopping, tar
 
 
 def capture(interface, fifo, channel, include_crc_errors, scan_hopping, target,
-            multi_target=False):
+            multi_target=False, scan_phy=SCAN_PHY_1M):
     """Continuously read frames, convert to PCAP and write into Wireshark's fifo.
 
     Robustness (following the Nordic sniffer's approach; the old version here was a bare while True with
@@ -599,7 +614,7 @@ def capture(interface, fifo, channel, include_crc_errors, scan_hopping, target,
             if ser is None:
                 try:
                     ser = open_and_configure(interface, channel, include_crc_errors, scan_hopping, target,
-                                             multi_target)
+                                             multi_target, scan_phy)
                 except serial.SerialException:
                     time.sleep(0.5)
                     continue
@@ -852,6 +867,7 @@ def main():
     parser.add_argument("--include-crc-errors", action="store_true")
     parser.add_argument("--follow-relay", action="store_true")
     parser.add_argument("--multi-target", action="store_true")
+    parser.add_argument("--scan-phy", default=next(iter(SCAN_PHY_VALUES)))
     parser.add_argument("-h", "--help", action="help")
 
     args = parser.parse_args()
@@ -886,7 +902,8 @@ def main():
             else:
                 capture(args.extcap_interface, args.fifo, args.channel,
                         args.include_crc_errors, args.scan_hopping, target,
-                        multi_target=args.multi_target)
+                        multi_target=args.multi_target,
+                        scan_phy=SCAN_PHY_VALUES.get(args.scan_phy, SCAN_PHY_1M))
         except KeyboardInterrupt:
             pass
         except (BrokenPipeError, OSError):
