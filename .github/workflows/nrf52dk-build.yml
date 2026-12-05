@@ -65,6 +65,10 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: BLEhound
+          # Full history: the firmware reports V1.0.0.<git commit count>, so a shallow clone
+          # (the default, depth 1) stamps every build with the same version and makes it
+          # impossible to tell which image is running from the status frame.
+          fetch-depth: 0
 
       # Self-contained west workspace: root = BLEhound/firmware, manifest repo = blehound.
       - name: west init + update
